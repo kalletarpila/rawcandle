@@ -431,3 +431,189 @@ Providers/reruns/new RC requests/production price mutations/schedule changes:0.
 Historical Source/RC data and handoff receipts were inspected read-only. Existing
 unrelated worktree changes are preserved. Push:NO. The guarded bridge is ready
 for the next ordinary run; unresolved instruments remain isolated.
+
+
+## SC-RC-YAHOO-FALLBACK-01 — bounded nonpublishing pilot, 20 November 2026
+
+Starting RawCandle 859d35b42c5546bf93666911af7e37d03b7ea07b and
+StockCore 6aa798a227eb78d34fccafeec188e48ce6660904. **No maintained source or
+acceptance code changed. No permanent HELD fallback was enabled.** Existing
+acquisition helpers already expose a nonpublishing seam, so no new Yahoo reader,
+validation layer or production API was needed. Only this report/backlog changes.
+
+### Exact path and limits
+
+ScheduledPriceFactory sends only proven missing/ineligible Source identities to
+the existing app stock_factory. A mapped SourceHold returns StockCoreTicker with
+its original hold and never selects Yahoo. This pilot bypassed that selection
+only in an ignored diagnostic script; production selection remains unchanged.
+The executed factory is the real RawCandleApp._build_stock_update_service_adapters
+stock_factory, not a reimplementation. The app was allocated without initializing
+UI/database/application services. services.stock_update_service
+fetch_history_for_date_ranges and convert_histories_to_ohlcv_rows were called
+unchanged; no execute/publication callback was invoked.
+
+Actual interpreter /usr/bin/python3, yfinance 0.2.66. history receives exactly
+start/end, with effective library defaults interval=1d, auto_adjust=True,
+actions=True, back_adjust/repair/prepost/keepna/rounding=False, timeout=10s,
+raise_errors=False. Dates use existing plan_ticker_update: last RC date+1 through
+host-local today+1 exclusive, with no overlapping price request. All 30 ranges
+fit one normal chunk. No application retry or parallel worker. Existing service
+pauses 0.1s after a history range, 0.25s after a successful small ticker and the
+normal 500-ticker batch rule were reused; no larger batch was reached.
+
+The normal downstream split reader fetch_splits_for_ticker(stock) was also used
+unchanged. Its .splits property necessarily requests max-history in this library.
+Instrumentation forwarded the exact existing PriceHistory.history calls and kept
+only recent overlap/new rows from the returned frames. It neither added an
+extra overlap/metadata call nor changed arguments/results. Cookies/timezone/ISIN
+caches were redirected through the existing public yfinance cache-location API
+to ignored StockCore Temp/cache; no credentials or pilot price dumps are committed.
+
+**30 selected, 30 price fetch attempts, 30 successful price responses, 30 split
+reads, 60 observed PriceHistory calls. Underlying HTTP counts UNKNOWN.** All 30
+returned valid numeric newer OHLCV after existing normalization. Total 287 rows;
+286 belong to completed dates and ^VIX additionally returns 20 November before
+its daily completion. Requests ran 14:48:33–14:48:55 Helsinki time. No provider
+exception/warning or application retry was observed. Two preflight script errors
+(directory guard and Windows 7-digit fractional timestamp parsing) occurred
+before live requests; the temporary marker prevents repeating a completed pilot.
+A post-capture inventory formatting error was repaired offline from the retained
+30 results, without a second request. Final inventory comparisons pass.
+
+### Selection and per-security results
+
+Only the 218 still-held records were considered; none of the 23 previously
+qualified cases was sampled as unresolved. Target 12/8/6/4 became **14 anchor,
+8 action, 6 unit, 2 quality**: quality candidates ACVA/ATKR have explicit merger
+routing review and were NOT_TESTED, not replaced with guessed Yahoo identities.
+Two additional anchor cases retain a 30-security live sample. All 30 have exact
+active dated Yahoo routes to their existing Source security IDs and existing RC
+USA tickers. The screened cases are separate from the 30 classified pilot rows.
+
+A=YAHOO_FALLBACK_READY for this observed append, B=YAHOO_DATA_AVAILABLE_BUT_NOT_SAFE,
+D=IDENTITY_OR_UNIT_UNRESOLVED. C=YAHOO_INCOMPLETE_OR_INVALID, E=NO_NEW_SESSIONS,
+F=NOT_TESTED all have 0 among the selected 30; screened ACVA/ATKR are separately F.
+Source dates below are the latest stored accepted observations. ADGM/AIIO/CISS
+currently read HELD; all other displayed Source dates read AVAILABLE through the
+native reader, while DEC/SHEL have no accepted observations. AVAILABLE does not
+clear the independent bridge identity/action/unit/anchor guard.
+
+| Ticker / Source ID | Original = retained final hold | RC last | Source last | Yahoo start (end 21 Nov exclusive) | New rows | Decision |
+|---|---|---|---|---|---:|---|
+| ACP/3903 | UNEXPLAINED_PRICE_OR_FACTOR_BOUNDARY |Oct30|Nov19|Oct31|14|A|
+| BCAT/3937 | UNEXPLAINED_PRICE_OR_FACTOR_BOUNDARY |Nov12|Nov19|Nov13|5|A|
+| EOD/4025 | UNEXPLAINED_PRICE_OR_FACTOR_BOUNDARY |Oct30|Nov19|Oct31|14|A|
+| NXP/4194 | UNEXPLAINED_PRICE_OR_FACTOR_BOUNDARY |Nov13|Nov19|Nov14|4|A|
+| NTCL/3407 | UNEXPLAINED_PRICE_OR_FACTOR_BOUNDARY |Nov12|Nov19|Nov13|5|B|
+| SCNI/1975 | UNEXPLAINED_PRICE_OR_FACTOR_BOUNDARY |Nov13|Nov18|Nov14|4|B|
+| AMDL/3915 | MATERIAL_VOLUME_BOUNDARY |Oct30|Nov18|Oct31|14|A|
+| AEHR/60 | MATERIAL_VOLUME_BOUNDARY |Nov12|Nov19|Nov13|5|A|
+| BCX/3938 | MATERIAL_VOLUME_BOUNDARY |Nov13|Nov19|Nov14|4|A|
+| WTI/2412 | MATERIAL_VOLUME_BOUNDARY |Nov13|Nov19|Nov14|4|A|
+| CCOR/3981 | INVALID_RC_ANCHOR |Oct30|Nov19|Oct31|14|A|
+| EIC/4020 | INVALID_RC_ANCHOR |Oct30|Nov19|Oct31|14|A|
+| AMZU/3918 | MATERIAL_VOLUME_BOUNDARY |Nov11|Nov18|Nov12|6|A|
+| IEP/1105 | MATERIAL_VOLUME_BOUNDARY |Nov13|Nov19|Nov14|4|A|
+| ADGM/2576 | SOURCE_ACTION_HELD |Nov6|Nov6 HELD|Nov7|9|B|
+| AIIO/2597 | SOURCE_ACTION_HELD |Nov5|Nov5 HELD|Nov6|10|B|
+| CISS/2832 | SOURCE_ACTION_HELD |Nov6|Nov6 HELD|Nov7|9|B|
+| ARTL/203 | RC_ONLY_SPLIT_IN_SOURCE_SCOPE |Oct30|Nov18|Oct31|14|A|
+| RETO/3546 | RC_ONLY_SPLIT_IN_SOURCE_SCOPE |Oct30|Nov18|Oct31|14|B|
+| INM/1137 | NEW_REVISED_OR_CONFLICTING_SPLIT |Nov3|Nov18|Nov4|12|B|
+| SCCO/1970 | NEW_REVISED_OR_CONFLICTING_SPLIT |Oct30|Nov19|Oct31|14|B|
+| SOXX/4274 | NEW_REVISED_OR_CONFLICTING_SPLIT |Nov4|Nov19|Nov5|11|B|
+| AIPI/3909 | UNEXPLAINED_NEW_ADJUSTMENT_FACTOR_STEP |Nov13|Nov18|Nov14|4|B|
+| APAM/2630 | UNEXPLAINED_NEW_ADJUSTMENT_FACTOR_STEP |Nov13|Nov18|Nov14|4|B|
+| ENVX/775 | UNEXPLAINED_PERSISTENT_VOLUME_SCALING |Oct30|Nov18|Oct31|14|D|
+| NVO/3418 | UNEXPLAINED_PERSISTENT_VOLUME_SCALING |Oct30|Nov19|Oct31|14|D|
+| ^GSPC/4387 | QUOTE_CURRENCY_CONFLICT_OR_UNPROVEN |Oct30|Nov19|Oct31|14|D|
+| ^VIX/4388 | QUOTE_CURRENCY_CONFLICT_OR_UNPROVEN |Oct30|Nov19|Oct31|15|D|
+| DEC/657 | SOURCE_OBSERVATIONS_MISSING |Nov6|none|Nov7|9|A|
+| SHEL/3614 | SOURCE_OBSERVATIONS_MISSING |Nov6|none|Nov7|9|A|
+
+Exact scopes, both inventory reason fields, source/RC data and rationale for each
+selection are retained under StockCore Temp/reports/rc_yahoo_fallback_01/
+selection.json, live-results.json, comparison.json and classification.json/.csv.
+These are ignored operational evidence, not maintained provider fixtures.
+
+### Existing publication versus safety
+
+The real converter discards incomplete OHLC rows and casts numeric OHLC/Volume;
+it does not comprehensively validate positive/finite/order/currency/units or
+completed-session eligibility. The real writer inserts missing dates only, with
+existing-date and unique-index protection. All 30 fetched results satisfy these
+normal immediate input conditions and have newer rows. This does not mean30
+complete safe workflows: it writes prices **before** downstream split sync.
+
+Eight would insert missing split records as uncorrected, then the existing
+_maybe_backfill_splits_for_ticker would delete all RC prices since 2018 before
+refetching/recomputing: ADGM Nov9 ratio 1/30, AIIO Nov6 ratio 1/25, CISS Nov9
+ratio1/5, RETO Nov2 ratio 1/8, INM Nov5 ratio 1/10, SCCO Nov3 ratio 1.01,
+SOXX Nov5 ratio 3 and SCNI Nov19 ratio 1/4. None were published or synced here.
+No existing uncorrected RC split or revised ratio on an already stored split date
+was observed in this sample. Split fetch failures would normally become warnings;
+a successful price response alone cannot certify split safety.
+
+**A 15 / 134 new rows**: only observed current append readiness under the existing
+Yahoo rules, with known identity/currency, no new/pending split and no demonstrated
+new-range action/unit contradiction. RC/Yahoo/Source overlap was compared explicitly.
+Historical High/Low revisions or varying old volume differences are not forced
+through the stronger Source bridge reconciliation contract. BCAT/IEP's dividend
+basis differences are corroborated by RECORDED Source cash events. ARTL's old
+processed split is also in Yahoo and does not require backfill. CCOR/EIC's old
+invalid High/Low bars are not repaired or certified; their positive closes/peers
+show unchanged quote scale and the new valid rows can append without rewriting
+those bars. DEC/SHEL lack accepted Source prices, not dated identity: cached
+max-history provides overlap; SHEL's 13 November dividend explains the historical
+adjusted-basis difference. Their old failed Source dividend captures predate the
+RC anchor and are not silently marked resolved. No Source acceptance is changed.
+
+**B 11**: the eight destructive split cases, NTCL's approximately 10x OHLC/inverse
+volume boundary, and AIPI/APAM's HELD append-range Source dividend/factor evidence.
+The latter have Yahoo cash events, but those observations are not permission to
+clear Source uncertainty automatically. **D 4**: ENVX/NVO's coherent old-volume
+multipliers remain unproven unit relationships (NVO is ADR); ^GSPC/^VIX have no
+qualified quote/index-point currency/unit contract. No USD or FX inference from
+USA classification. ^VIX also exposes the current direct path's lack of a
+completed-session filter. All 287 new rows satisfy diagnostic numeric checks;
+that extra observation does not alter the real publisher's acceptance rules.
+
+### Safeguards, tests and recommendation
+
+The pilot held existing StockCore scheduler/operation/acquisition locks and the
+normal RC stock_update_operation_lock. Source active marker was IDLE, systemd
+MainPID 0 (service retained its previous failed state), no second stock scheduler process; next normal host run 21 Nov 04:45 EET.
+No overlapping scheduled acquisition, parallel workers or unrestricted retries.
+The original production SQLite guard was enabled and strengthened to cover the
+StockCore stores. RC main/WAL/SHM inventory passes unchanged; StockCore source,
+forecast and NG main-file hashes match before/after, with DELETE journal mode
+and no sidecars. No price/identity/Source-ledger/fundamental/forecast write,
+Source acquisition, scheduler rerun, timer/configuration change or report mailing.
+The normal publication and backfill callbacks were never called, even with undo.
+
+Existing focused tests: 122 PASS, exit 0, production inventory guard PASS (35.83s),
+full suite NO. Modules: stock_update_service_history_fetch,
+stock_update_service_history_conversion, stock_update_service_ticker_ohlcv_execution,
+stockcore_price_provider, price11_revisions, stock_update_scheduler_cli. Test command
+uses /usr/bin/python3 -B -m pytest, -p no:cacheprovider, PYTHONDONTWRITEBYTECODE=1
+and --basetemp inside StockCore Temp/tests. Pilot classification checks reconcile
+30 outcomes, 30 newer-data inputs, A15/B11/D4, zero A with destructive backfill or
+unresolved current Source action, and retain the excluded identity-review cases.
+No maintained classifier framework or source change was introduced.
+
+**Recommendation C: narrower pilot, not permanent automatic HELD fallback.**
+The most defensible next subset is SOURCE_OBSERVATIONS_MISSING (DEC/SHEL), with
+fresh identity/currency/action and non-destructive split conditions. Do not yet
+extend all MATERIAL_VOLUME_BOUNDARY or UNEXPLAINED_PRICE_OR_FACTOR_BOUNDARY cases
+from this purposive 30-case sample to the 218 population. Split/action, persistent
+units, unknown currency and explicit identity/operator quarantines must remain
+excluded. The reader/normalizer needs no change; the current publisher/split
+ordering and destructive backfill mean a generic permanent HELD fallback cannot
+be justified merely by the 30 successful fetches. No recommendation was implemented.
+
+Result:15/30 potentially safely appendable in this observed snapshot; 0 actual
+updates. Existing Yahoo acquisition was reused unchanged, and no permanent
+fallback is enabled. Further production publication requires its own scoped
+qualification. Commit maintained analysis only; no pilot price dump/cache/log/DB.
+Push: NO.
