@@ -247,3 +247,21 @@ SQL time and busy timeout, fully materialize one ticker, close the Source connec
 then construct DataFrames, sleep, write RC and analyze. Do not use immutable=1 on
 an active database, acquire Source writer locks or hold a job-wide snapshot. Concurrent
 publication must expose either prior or next accepted snapshot, never staged rows.
+
+
+## SC-RC-HANDOFF-04 — completed warning run and diagnostic correction
+
+20 November 2026 invocation3e0c8d1ad5584d4dae6df7d87cabb4d2 completed
+06:42:44–09:31:50 UTC, OK_WITH_WARNINGS (OMXH OK, USA OK_WITH_WARNINGS).
+The existing CLI deliberately returns1 for this application result; no exit
+policy or scheduler configuration is changed. USA checked4524, updated3992,
+skipped291, failed241; bridge selected3985 StockCore and298 pre-existing Yahoo
+fallbacks, reader failures0. The241 safety-withheld tickers surfaced the generic
+PINNED_SOURCE_PUBLICATION_REQUIRED before reaching their established hold guard.
+The publication context now raises that original guard first for already-held
+objects. Pins, native Source acceptance lock and split/currency/identity/anchor
+checks remain mandatory for publishing objects. No new fallback or write path.
+A synthetic regression fails on the previous error and passes after; the existing
+58 receiver/CLI tests also pass with the production inventory guard intact while
+the scheduler is idle (59 cases including the new regression). No production
+run, mail, provider request, price rewrite or database repair was triggered.

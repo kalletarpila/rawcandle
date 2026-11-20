@@ -162,6 +162,8 @@ class StockCoreTicker:
     @contextmanager
     def _stockcore_publication_context(self):
         """Hold the native Source acceptance lock through the RC price commit."""
+        if self.hold:
+            self.guard()  # Preserve the actual safety hold before requiring a pin.
         lib = source_contract(str(self.owner.source_root))
         config = lib.Config(self.owner.source_path.parent.parent, mode='projection')
         if config.db != self.owner.source_path or not self.source_pin:

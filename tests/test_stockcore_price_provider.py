@@ -321,3 +321,13 @@ def test_real_market_runner_reports_injected_factory_without_changing_defaults(d
 @pytest.mark.parametrize('a,b,expected',[(5865,5900,True),(382054,392700,False),(1014,1000,True),(864,900,True),(202,300,False),(10,11,False),(0,1,False),(0,0,True)])
 def test_materiality_volume_rules(a,b,expected):
     assert bridge.volumes_match(b,a) is expected
+
+
+def test_withheld_publication_preserves_real_safety_reason(data):
+    stock = bridge.StockCoreTicker(data.factory, 'TEST', hold='SOURCE_ACTION_HELD')
+    before = data.rc.read_bytes()
+    with pytest.raises(RuntimeError, match='STOCKCORE_WITHHELD: SOURCE_ACTION_HELD'):
+        with stock._stockcore_publication_context():
+            pytest.fail('Unsafe publication must not begin')
+    assert data.rc.read_bytes() == before
+    assert data.yahoo_calls == []
