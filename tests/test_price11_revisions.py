@@ -252,3 +252,60 @@ def test_tolerance_would_miss_small_persistent_volume_unit_pattern(native, volum
     obj = native['factory']()('BETA')
     assert obj.hold == 'MATERIAL_VOLUME_BOUNDARY'
     assert not query(native['rc'], "SELECT 1 FROM osakedata WHERE pvm='2026-11-04'")
+
+
+@pytest.mark.parametrize('changes',[{'volume':2000},{'high':104}])
+def test_old_anchor_with_two_compatible_peers_appends_without_history_rewrite(native,changes):
+    native['publish']({},now='2026-11-06T04:00:00+00:00')
+    with sqlite3.connect(native['rc']) as c:
+        c.execute("DELETE FROM osakedata WHERE pvm>'2026-10-28'")
+        for field,value in changes.items():
+            c.execute(f"UPDATE osakedata SET {field}=? WHERE pvm='2026-10-28'",(value,))
+    before=query(native['rc'],'SELECT * FROM osakedata ORDER BY id')
+    obj=native['factory'](now='2026-11-06T04:00:00+00:00')('BETA')
+    assert obj.hold is None
+    assert obj.revision_diagnostics[0]['qualification_reason']=='OLDER_ANCHOR_TWO_COMPATIBLE_PEERS'
+    assert append(native,obj,day='2026-10-29').ohlcv_rows_inserted==1
+    assert query(native['rc'],"SELECT * FROM osakedata WHERE pvm<='2026-10-28' ORDER BY id")==before
+    again=native['factory'](now='2026-11-06T04:00:00+00:00')('BETA')
+    assert append(native,again,day='2026-10-29').ohlcv_rows_inserted==0
+    assert query(native['rc'],"SELECT count(*) FROM osakedata WHERE pvm='2026-10-29'")==[(1,)]
+
+
+@pytest.mark.parametrize('mode',['one_peer','close_change','common_price_scale','persistent_volume_scale'])
+def test_older_anchor_exception_requires_units_and_two_peers(native,mode):
+    native['publish']({},now='2026-11-06T04:00:00+00:00')
+    with sqlite3.connect(native['rc']) as c:
+        c.execute("DELETE FROM osakedata WHERE pvm>'2026-10-28'")
+        c.execute("UPDATE osakedata SET volume=2000 WHERE pvm='2026-10-28'")
+        if mode=='one_peer':c.execute("UPDATE osakedata SET volume=3000 WHERE pvm='2026-10-27'")
+        elif mode=='close_change':c.execute("UPDATE osakedata SET close=101 WHERE pvm='2026-10-28'")
+        elif mode=='common_price_scale':c.execute("UPDATE osakedata SET open=open*.5,high=high*.5,low=low*.5,close=close*.5 WHERE pvm='2026-10-28'")
+        else:c.execute("UPDATE osakedata SET volume=1005")
+    before=native['rc'].read_bytes()
+    obj=native['factory'](now='2026-11-06T04:00:00+00:00')('BETA')
+    assert obj.hold
+    assert native['rc'].read_bytes()==before
+
+
+def test_processed_pre_anchor_rc_split_needs_only_bounded_current_unit_continuity(native):
+    native['publish']({})
+    with sqlite3.connect(native['rc']) as c:
+        c.execute("INSERT INTO splits_data VALUES('BETA','2026-10-28',2,1)")
+    before=query(native['rc'],'SELECT * FROM osakedata ORDER BY id')
+    obj=native['factory']()('BETA');assert obj.hold is None
+    assert obj.owner.reasons['HISTORICAL_RC_SPLIT_WITH_COMPATIBLE_CURRENT_UNITS']==1
+    assert append(native,obj).ohlcv_rows_inserted==1
+    assert query(native['rc'],"SELECT * FROM osakedata WHERE pvm<='2026-11-03' ORDER BY id")==before
+
+
+@pytest.mark.parametrize('mode',['on_anchor','after_anchor','uncorrected','one_peer'])
+def test_rc_only_split_requires_strictly_old_processed_event_and_two_peers(native,mode):
+    native['publish']({})
+    day='2026-11-03' if mode=='on_anchor' else '2026-11-04' if mode=='after_anchor' else '2026-10-28'
+    with sqlite3.connect(native['rc']) as c:
+        c.execute("INSERT INTO splits_data VALUES('BETA',?,2,?)",(day,int(mode!='uncorrected')))
+        if mode=='one_peer':c.execute("UPDATE osakedata SET volume=2000 WHERE pvm='2026-11-02'")
+    before=native['rc'].read_bytes();obj=native['factory']()('BETA')
+    assert obj.hold in {'RC_ONLY_SPLIT_IN_SOURCE_SCOPE','RC_UNCORRECTED_SPLIT'}
+    assert native['rc'].read_bytes()==before

@@ -361,7 +361,9 @@ class ScheduledPriceFactory:
         if any((r['market'] or '').strip().lower() != 'usa' for r in rc_rows):
             raise SourceHold('currency_unit_holds', 'RC_MARKET_IDENTITY_CONFLICT')
         extent = c.execute('SELECT MIN(session),MAX(session) FROM source_observations WHERE security_id=?', (sid,)).fetchone()
-        events = self._splits(actions, rc_splits, extent)
+        events, rc_only = self._splits(actions, rc_splits, extent)
+        if any(day >= anchor['pvm'] for day in rc_only):
+            raise SourceHold('action_split_holds', 'RC_ONLY_SPLIT_IN_SOURCE_SCOPE')
         completed = cal.completed(self.now)
         limit = min(self.until, (date.fromisoformat(completed[-1]) + timedelta(days=1)).isoformat()) if completed else cal.start
         last = min(extent[1], (date.fromisoformat(limit)-timedelta(days=1)).isoformat()) if extent[1] else None
@@ -387,6 +389,8 @@ class ScheduledPriceFactory:
                 raise SourceHold('currency_unit_holds', 'UNQUALIFIED_ADJUSTED_PRICE_OR_UNITS')
             materialized[day] = self._convert(raw[day])
         if no_new:
+            if rc_only:
+                raise SourceHold('action_split_holds', 'RC_ONLY_SPLIT_IN_SOURCE_SCOPE')
             self.record('stockcore_no_new', ticker, 'NO_NEW_ACCEPTED_SOURCE_SESSION', source_dependency=dependency)
             return StockCoreTicker(self, ticker, anchor=anchor, rc_splits=rc_splits, splits=events, zone=cal.payload['timezone'], source_pin=source_pin)
         if anchor['pvm'] not in materialized:
@@ -412,10 +416,19 @@ class ScheduledPriceFactory:
                 if q.get('adjusted_usable') and q.get('price_units') == 'YAHOO_SPLIT_ADJUSTED' and q.get('volume_units') == 'PROVIDER_REPORTED':
                     context.append((self._convert(raw[peer['pvm']])['adjusted'],
                                     [peer[k] for k in ('open', 'high', 'low', 'close', 'volume')]))
+        if rc_only and (len(context) != 2 or
+                not all(prices_match(a[:4], b[:4]) and volumes_match(a[4], b[4]) for a, b in context) or
+                not prices_match(materialized[anchor['pvm']]['adjusted'][:4],
+                                 [anchor[k] for k in ('open','high','low','close')]) or
+                not volumes_match(materialized[anchor['pvm']]['adjusted'][4], anchor['volume'])):
+            raise SourceHold('action_split_holds', 'RC_ONLY_SPLIT_IN_SOURCE_SCOPE')
         self._anchor_revision = (diagnostic, witness, context)
         self._anchor(anchor, materialized[anchor['pvm']], actions, last, kind['value'])
         # Context is diagnostic: hold persistent unexplained scaling, not ordinary old revisions.
         self._scaling(rc_rows, {d: p for d, p in raw.items() if qualified[d]['status'] == 'AVAILABLE'}, actions, last)
+        if rc_only:
+            self.record('historical_rc_splits_confirmed', ticker, 'HISTORICAL_RC_SPLIT_WITH_COMPATIBLE_CURRENT_UNITS',
+                        dates=rc_only[:6], total=len(rc_only))
         rows = [dict(session=d, **materialized[d]) for d in sorted(materialized) if d > anchor['pvm']]
         if not rows:
             self.record('stockcore_no_new', ticker, 'NO_NEW_PRICE_OBSERVATION')
@@ -471,9 +484,8 @@ class ScheduledPriceFactory:
             if day in events or old.get(day) != (ratio, 1):
                 raise SourceHold('action_split_holds', 'NEW_REVISED_OR_CONFLICTING_SPLIT')
             events[day] = ratio
-        if extent[0] and any(extent[0] <= d <= extent[1] and d not in events for d in old):
-            raise SourceHold('action_split_holds', 'RC_ONLY_SPLIT_IN_SOURCE_SCOPE')
-        return sorted(events.items())
+        rc_only = sorted(d for d in old if extent[0] and extent[0] <= d <= extent[1] and d not in events)
+        return sorted(events.items()), rc_only
 
     @staticmethod
     def _convert(raw):
@@ -515,8 +527,9 @@ class ScheduledPriceFactory:
         ordinary = False
         if diagnostic:
             ordinary, reason = ordinary_revision(diagnostic=diagnostic, witness=witness, context=context,
-                                                 prices_match=prices_match, volumes_match=volumes_match)
-            diagnostic['qualification_reason'] = reason if witness else diagnostic['qualification_reason']
+                                                 prices_match=prices_match, volumes_match=volumes_match,
+                                                 older_anchor=diagnostic.get('qualification_reason')=='REVISION_OUTSIDE_SIX_COMPLETED_SESSIONS')
+            diagnostic['qualification_reason'] = reason if witness or ordinary else diagnostic['qualification_reason']
         if not prices_match(source['adjusted'][:4], prices):
             dividends = [a for a in actions if a['kind'] == 'DIVIDEND' and rc['pvm'] < a['payload'].get('effective_date', '') <= end]
             explained = (dividends and all(a['status'] == 'RECORDED' and float(a['payload'].get('amount', 0)) > 0 for a in dividends)

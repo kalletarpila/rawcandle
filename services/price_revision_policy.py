@@ -104,14 +104,15 @@ def revision_witness(c, lib, *, security_id, session, calendar, now, anchor_rece
                 source_dependency=old_dep, window=completed[-6:]), None
 
 
-def ordinary_revision(*, diagnostic, witness, context, prices_match, volumes_match):
+def ordinary_revision(*, diagnostic, witness, context, prices_match, volumes_match, older_anchor=False):
     """Prove units with nearby accepted context; retain genuine scale barriers.
 
-    No relaxed Volume percentage is introduced. One compatible historical peer
+    No relaxed Volume percentage is introduced. An older anchor outside the
+    revision window may instead use two compatible historical peers. One peer
     plus native revision provenance supports common reported units. Persistent
     coherent rescaling is still rejected by the existing independent gate.
     """
-    if not witness:
+    if not witness and not older_anchor:
         return False, 'ORDINARY_REVISION_PROVENANCE_REQUIRED'
     old, new = diagnostic['original_rc'], diagnostic['accepted_source']
     ratios = [new[k]/old[k] for k in FIELDS[:4]]
@@ -122,8 +123,13 @@ def ordinary_revision(*, diagnostic, witness, context, prices_match, volumes_mat
     if abs(new['Close']-old['Close'])/old['Close'] > .001 + 1e-12:
         return False, 'ECONOMIC_CLOSE_CONTINUITY_UNPROVEN'
     # At least one independently compatible old session, not just the ticker.
-    if not any(prices_match(a[:4], b[:4]) and volumes_match(a[4], b[4]) for a, b in context):
+    compatible = sum(prices_match(a[:4], b[:4]) and volumes_match(a[4], b[4]) for a, b in context)
+    if compatible < (2 if not witness else 1):
         return False, 'HISTORICAL_UNIT_CONTEXT_UNPROVEN'
+    if not witness:
+        # An old RC bar need not have a recent Source revision receipt. Two
+        # distinct compatible peers establish units; old bars remain immutable.
+        return True, 'OLDER_ANCHOR_TWO_COMPATIBLE_PEERS'
     changed = {k for k in diagnostic['changed_fields'] if k == 'Volume' or
                abs(new[k]-old[k])/old[k] > .001 + 1e-12}
     supported = set(witness['changed_fields'])
