@@ -101,6 +101,7 @@ def refetch_prices_from_yahoo(
     ticker: str,
     start_date: str = DEFAULT_START,
     end_date: Optional[str] = None,
+    *, replace_history: bool = False,
 ) -> int:
     """
     Hakee hinnat ja tallettaa osakedata-tauluun. Palauttaa lisättyjen rivien määrän.
@@ -124,35 +125,40 @@ def refetch_prices_from_yahoo(
         return 0
 
     market = _infer_market(conn, ticker)
-    rows_added = 0
-    cursor = conn.cursor()
+    rows = []
     for date, row in hist.iterrows():
         try:
             date_str = date.strftime("%Y-%m-%d")
         except Exception:
+            if replace_history:
+                raise RuntimeError("SPLIT_HISTORY_INVALID_DATE")
             continue
         if not _has_complete_ohlc_values(row):
+            if replace_history:
+                raise RuntimeError("SPLIT_HISTORY_INCOMPLETE_OHLC")
             continue
-        cursor.execute(
-            """
-            INSERT OR REPLACE INTO osakedata
-            (osake, pvm, open, high, low, close, volume, market)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                ticker,
-                date_str,
-                float(row["Open"]) if pd.notna(row.get("Open")) else None,
-                float(row["High"]) if pd.notna(row.get("High")) else None,
-                float(row["Low"]) if pd.notna(row.get("Low")) else None,
-                float(row["Close"]) if pd.notna(row.get("Close")) else None,
-                int(row["Volume"]) if pd.notna(row.get("Volume")) else None,
-                market,
-            ),
-        )
-        rows_added += 1
-    conn.commit()
-    return rows_added
+        rows.append((ticker, date_str, float(row["Open"]), float(row["High"]),
+                     float(row["Low"]), float(row["Close"]),
+                     int(row["Volume"]) if pd.notna(row.get("Volume")) else None, market))
+    if not rows:
+        return 0
+    # Acquire and convert before any delete. A missing stored session proves the
+    # full-history response incomplete; this applies to every split refresh.
+    with conn:
+        if replace_history:
+            conn.execute("BEGIN IMMEDIATE")
+            previous = {r[0] for r in conn.execute(
+                "SELECT pvm FROM osakedata WHERE osake=? AND pvm>=?", (ticker, start_date))}
+            received = {r[1] for r in rows}
+            if not previous.issubset(received):
+                raise RuntimeError("SPLIT_HISTORY_MISSING_STORED_SESSIONS")
+            if any(not start_date <= day <= inclusive_end_date for day in received):
+                raise RuntimeError("SPLIT_HISTORY_OUTSIDE_REQUEST")
+            conn.execute("DELETE FROM osakedata WHERE osake=? AND pvm>=?", (ticker, start_date))
+        conn.executemany(
+            "INSERT OR REPLACE INTO osakedata "
+            "(osake,pvm,open,high,low,close,volume,market) VALUES (?,?,?,?,?,?,?,?)", rows)
+    return len(rows)
 
 
 def mark_splits_corrected(conn: sqlite3.Connection, ticker: str) -> int:
@@ -208,9 +214,8 @@ def backfill_uncorrected(
                 logger.info("Korjataan %s (%d/%d)", ticker, idx, len(tickers))
                 print(f"[SPLIT] Havaittu korjaamaton split: {ticker} ({idx}/{len(tickers)})")
                 if not dry_run:
-                    delete_prices_from_2018(conn, ticker, start_date=start_date)
                     added = refetch_prices_from_yahoo(
-                        conn, ticker, start_date=start_date, end_date=end_date
+                        conn, ticker, start_date=start_date, end_date=end_date, replace_history=True
                     )
                     if added > 0:
                         # analysis.db puhdistus ja divergence

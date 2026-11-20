@@ -114,7 +114,7 @@ def test_only_proven_absence_or_ineligibility_routes_to_yahoo(data, mode):
 
 
 @pytest.mark.parametrize('mode', ['ambiguous', 'unqualified', 'operator', 'quality', 'currency', 'units', 'gap', 'bad_anchor', 'factor', 'volume', 'new_split', 'revised_split', 'rc_only_split', 'uncorrected_split', 'missing_binding'])
-def test_known_unsafe_source_is_withheld_never_yahoo(data, mode):
+def test_source_qualification_hold_routes_only_eligible_cases_to_yahoo(data, mode):
     if mode == 'ambiguous':sql(data.source, "INSERT INTO routes SELECT 'r2',security_id,provider,ticker,valid_from,valid_to,accepted,evidence FROM routes")
     elif mode == 'unqualified':sql(data.source, 'UPDATE routes SET accepted=0')
     elif mode == 'operator':sql(data.source, "INSERT INTO operation_schedules VALUES('yahoo-daily',?)", (json.dumps({'held': {'1': {'reason': 'review'}}}),))
@@ -136,9 +136,14 @@ def test_known_unsafe_source_is_withheld_never_yahoo(data, mode):
         if mode == 'revised_split':sql(data.rc, "INSERT INTO splits_data VALUES('TEST','2024-01-02',3,1)")
     else:sql(data.rc, 'INSERT INTO splits_data VALUES(?,?,?,?)', ('TEST','2024-01-02',2,int(mode != 'uncorrected_split')))
     before = data.rc.read_bytes();s = data.factory('TEST')
-    assert history(s).empty
-    assert data.yahoo_calls == [] and data.rc.read_bytes() == before
-    with pytest.raises(RuntimeError, match='WITHHELD'):_ = s.splits
+    protected = mode in {'ambiguous','unqualified','operator','quality','currency'}
+    if protected:
+        assert history(s).empty and data.yahoo_calls == []
+        with pytest.raises(RuntimeError, match='WITHHELD'):_ = s.splits
+    else:
+        assert s == ('YAHOO','TEST') and data.yahoo_calls == ['TEST']
+        assert data.factory.held_reasons['TEST']
+    assert data.rc.read_bytes() == before
 
 
 def rebind(d):
@@ -161,8 +166,11 @@ def test_new_session_factor_steps_require_recorded_dividend_evidence(data,mode):
     sql(data.source,"UPDATE source_observations SET payload=json_set(payload,'$.\"Adj Close\"',?) WHERE session='2024-01-04'",(value,))
     if mode!='unexplained':action(data,kind='DIVIDEND',day='2024-01-04',status='HELD' if mode=='held' else 'RECORDED')
     s=data.factory('TEST')
-    assert history(s).empty is (mode!='recorded')
-    assert data.yahoo_calls==[]
+    if mode == 'recorded':
+        assert not history(s).empty and data.yahoo_calls == []
+    else:
+        assert s == ('YAHOO','TEST') and data.yahoo_calls == ['TEST']
+        assert data.factory.held_reasons['TEST']
 
 
 def test_ineligible_operator_quarantine_does_not_become_fallback(data):
@@ -175,7 +183,8 @@ def test_ineligible_operator_quarantine_does_not_become_fallback(data):
 def test_bad_accepted_payload_never_imported_even_if_quality_flag_lies(data,field,value):
     p = json.loads(sql(data.source,"SELECT payload FROM source_observations WHERE session='2024-01-04'")[0][0]);p[field]=value
     sql(data.source,"UPDATE source_observations SET payload=? WHERE session='2024-01-04'",(json.dumps(p),))
-    assert history(data.factory('TEST')).empty and data.yahoo_calls == []
+    assert data.factory('TEST') == ('YAHOO','TEST')
+    assert data.factory.held_reasons['TEST'] == 'INVALID_ACCEPTED_OHLCV'
 
 
 def test_foreign_schema_is_reader_failure_not_yahoo(data):
@@ -202,9 +211,13 @@ def test_bounded_context_distinguishes_old_revision_from_persistent_units(data,m
     elif mode=='price_multiplier':
         sql(data.rc,'UPDATE osakedata SET open=open*1.0005,high=high*1.0005,low=low*1.0005,close=close*1.0005')
     else:sql(data.rc,'UPDATE osakedata SET volume=1005')
-    s=data.factory('TEST');f=s.history(start='2024-01-05',end='2024-01-06')
-    assert f.empty is (mode!='historical_revision')
-    assert data.yahoo_calls==[]
+    s=data.factory('TEST')
+    if mode == 'historical_revision':
+        assert not s.history(start='2024-01-05',end='2024-01-06').empty
+        assert data.yahoo_calls == []
+    else:
+        assert s == ('YAHOO','TEST') and data.yahoo_calls == ['TEST']
+        assert data.factory.held_reasons['TEST']
 
 
 def test_dividend_exception_requires_independent_action_and_ordinary_anchor(data):
@@ -331,3 +344,21 @@ def test_withheld_publication_preserves_real_safety_reason(data):
             pytest.fail('Unsafe publication must not begin')
     assert data.rc.read_bytes() == before
     assert data.yahoo_calls == []
+
+
+def test_held_fallback_returns_to_source_and_drops_stale_callback_selection(data,monkeypatch):
+    first=data.factory('TEST');assert isinstance(first,bridge.StockCoreTicker)
+    sql(data.rc,"UPDATE osakedata SET volume=2000 WHERE pvm='2024-01-03'")
+    second=data.factory('TEST');assert second==('YAHOO','TEST')
+    assert 'TEST' not in data.factory.selected
+    assert data.factory.routes['TEST']=='STOCKCORE_WITHHELD'
+    sql(data.rc,"UPDATE osakedata SET volume=1000 WHERE pvm='2024-01-03'")
+    third=data.factory('TEST');assert isinstance(third,bridge.StockCoreTicker) and third.hold is None
+    assert 'TEST' not in data.factory.routes
+
+
+def test_unrecognized_exception_does_not_fall_back(data,monkeypatch):
+    def fail(*a):raise ValueError('PROGRAMMER_ERROR')
+    monkeypatch.setattr(data.factory,'_snapshot',fail)
+    with pytest.raises(ValueError,match='PROGRAMMER_ERROR'):data.factory('TEST')
+    assert not data.yahoo_calls

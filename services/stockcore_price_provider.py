@@ -1,7 +1,7 @@
 """Temporary, opt-in scheduled price bridge. No acquisition or writes at import.
 
 Source authority stays in StockCore; the RC-facing conversion preserves Yahoo's
-existing auto-adjusted contract. Only a proven route absence permits Yahoo routing.
+existing auto-adjusted contract. Explicit Source holds also select the existing Yahoo workflow, except identity/known-unit conflicts.
 """
 from __future__ import annotations
 
@@ -30,12 +30,15 @@ COUNTERS = ('usa_stockcore', 'usa_yahoo_fallback', 'omxh_yahoo', 'stockcore_no_n
             'action_split_holds', 'source_quality_coverage_holds',
             'currency_unit_holds', 'anchor_materiality_holds', 'reader_failures',
             'historical_revision_differences', 'historical_revision_warnings_new',
-            'historical_revision_safety_holds')
+            'historical_revision_safety_holds', 'withheld_yahoo_attempted',
+            'withheld_yahoo_updated', 'withheld_yahoo_split_refreshed',
+            'withheld_yahoo_no_new', 'withheld_yahoo_failed', 'withheld_yahoo_rows')
 
 
 class SourceHold(Exception):
-    def __init__(self, category, reason):
+    def __init__(self, category, reason, *, fallback_allowed=True):
         self.category, self.reason = category, reason
+        self.fallback_allowed = fallback_allowed
         super().__init__(reason)
 
 
@@ -224,6 +227,8 @@ class ScheduledPriceFactory:
         self.counts, self.reasons, self.examples, self.selected = Counter(), Counter(), [], {}
         self.diagnostics = RevisionDiagnostics(diagnostic_dir or self.rc_path.parent / 'price_bridge_revisions')
         self.pending_diagnostics = []
+        self.held_reasons, self.routes, self.outcomes = {}, {}, []
+        self.split_refresh_rows = {}
 
     def _flush_diagnostics(self, *, held=None, sessions=()):
         for item in self.pending_diagnostics:
@@ -257,13 +262,31 @@ class ScheduledPriceFactory:
         lines = [f'SUMMARY price_bridge.{key}={self.counts[key]}' for key in COUNTERS]
         lines.append('SUMMARY price_bridge.reasons=' + json.dumps(dict(self.reasons), sort_keys=True))
         lines.append('SUMMARY price_bridge.examples=' + json.dumps(self.examples, sort_keys=True))
+        lines.extend('PRICE_ROUTE ' + json.dumps(item, sort_keys=True) for item in self.outcomes)
         return lines
+
+    def record_outcome(self, ticker, result=None, error=None):
+        route = self.routes.get(ticker)
+        if route not in {'STOCKCORE_WITHHELD', 'MISSING_SOURCE'}:
+            return
+        split = bool(result and result.downstream_result and result.downstream_result.split_backfill_recomputed)
+        rows = result.ohlcv_result.ohlcv_rows_inserted if result and result.ohlcv_result else 0
+        refresh_rows = self.split_refresh_rows.get(ticker, 0)
+        outcome = 'FAILED' if error else 'NO_NEW_DATA' if result.skipped else 'SPLIT_REFRESH_COMPLETED' if split else 'UPDATED'
+        if route == 'STOCKCORE_WITHHELD':
+            self.counts['withheld_yahoo_failed' if error else 'withheld_yahoo_no_new' if result.skipped else 'withheld_yahoo_updated'] += 1
+            self.counts['withheld_yahoo_split_refreshed'] += split
+            self.counts['withheld_yahoo_rows'] += rows + refresh_rows
+        self.outcomes.append(dict(ticker=ticker, trigger=route, reason=self.held_reasons.get(ticker),
+                                  outcome=outcome, rows_inserted=rows, history_rows_replaced=refresh_rows, error=str(error) if error else None))
 
     def __call__(self, ticker):
         if self.market != 'usa':
             self.counts['omxh_yahoo'] += 1
             return self.yahoo_factory(ticker)
         self.pending_diagnostics = []
+        self.selected.pop(ticker, None)
+        self.routes.pop(ticker, None)
         try:
             lib = source_contract(str(self.source_root))
             with readonly(self.source_path) as c:
@@ -276,6 +299,13 @@ class ScheduledPriceFactory:
         except SourceHold as exc:
             self._flush_diagnostics(held=exc.reason)
             self.record(exc.category, ticker, exc.reason)
+            self.held_reasons[ticker] = exc.reason
+            if exc.fallback_allowed:
+                self.routes[ticker] = 'STOCKCORE_WITHHELD'
+                self.counts['withheld_yahoo_attempted'] += 1
+                print(f'PRICE_ROUTE ticker={ticker} trigger=STOCKCORE_WITHHELD reason={exc.reason} action=YAHOO_ATTEMPT')
+                return self.yahoo_factory(ticker)
+            print(f'PRICE_ROUTE ticker={ticker} trigger=STOCKCORE_WITHHELD reason={exc.reason} action=WITHHELD')
             result = StockCoreTicker(self, ticker, hold=exc.reason)
             self.selected[ticker] = result
             return result
@@ -285,6 +315,7 @@ class ScheduledPriceFactory:
         # Yahoo construction and all pandas work occur outside Source reads.
         if isinstance(decision, str):
             self.record('usa_yahoo_fallback', ticker, decision)
+            self.routes[ticker] = 'MISSING_SOURCE'
             return self.yahoo_factory(ticker)
         self.counts['usa_stockcore'] += 1
         decision.revision_diagnostics = list(self.pending_diagnostics)
@@ -294,17 +325,17 @@ class ScheduledPriceFactory:
 
     def _snapshot(self, c, lib, ticker):
         if ticker != ticker.strip().upper():
-            raise SourceHold('source_quality_coverage_holds', 'UNVERIFIED_TICKER_CONVENTION')
+            raise SourceHold('source_quality_coverage_holds', 'UNVERIFIED_TICKER_CONVENTION', fallback_allowed=False)
         routes = bounded(c.execute("SELECT * FROM routes WHERE provider='yahoo' AND ticker=?", (ticker,)))
         if not routes:
             return 'MISSING_SOURCE_TICKER'
         # Unqualified competing evidence must never become Yahoo fallback.
         if any(not r['accepted'] or not r['valid_from'] for r in routes):
-            raise SourceHold('source_quality_coverage_holds', 'UNQUALIFIED_SOURCE_ROUTE')
+            raise SourceHold('source_quality_coverage_holds', 'UNQUALIFIED_SOURCE_ROUTE', fallback_allowed=False)
         today = self.now.date().isoformat()
         resolved = lib.resolve(c, ticker=ticker, as_of=today)
         if resolved.reason == 'AMBIGUOUS_ROUTE_INTERVAL':
-            raise SourceHold('source_quality_coverage_holds', 'AMBIGUOUS_SOURCE_ROUTE')
+            raise SourceHold('source_quality_coverage_holds', 'AMBIGUOUS_SOURCE_ROUTE', fallback_allowed=False)
         self._route_holds(c, [resolved.security_id] if resolved.status == 'ACCEPTED' else {r['security_id'] for r in routes})
         if resolved.status == 'UNKNOWN' and resolved.reason == 'NO_ACCEPTED_DATED_ROUTE':
             # Validate all interval dates before concluding an eligible route is absent.
@@ -313,7 +344,7 @@ class ScheduledPriceFactory:
                 if route['valid_to']:
                     date.fromisoformat(route['valid_to'])
                     if route['valid_from'] >= route['valid_to']:
-                        raise SourceHold('source_quality_coverage_holds', 'CONTRADICTORY_ROUTE_INTERVAL')
+                        raise SourceHold('source_quality_coverage_holds', 'CONTRADICTORY_ROUTE_INTERVAL', fallback_allowed=False)
             return 'NO_ELIGIBLE_SOURCE_ROUTE'
         sid = resolved.security_id
         if resolved.status != 'ACCEPTED':
@@ -322,7 +353,7 @@ class ScheduledPriceFactory:
             p = json.loads(security_row[0]) if security_row else {}
             if p.get('eligible_from') and (today < p['eligible_from'] or p.get('eligible_to') and today >= p['eligible_to']):
                 return 'OUTSIDE_SOURCE_ELIGIBILITY'
-            raise SourceHold('source_quality_coverage_holds', 'SOURCE_ELIGIBILITY_UNPROVEN')
+            raise SourceHold('source_quality_coverage_holds', 'SOURCE_ELIGIBILITY_UNPROVEN', fallback_allowed=False)
         security_row = c.execute('SELECT * FROM securities WHERE security_id=?', (sid,)).fetchone()
         security = json.loads(security_row['payload'])
         if not security_row['active'] or security_row['market'] != 'USA':
@@ -345,10 +376,10 @@ class ScheduledPriceFactory:
             raise SourceHold('source_quality_coverage_holds', 'STALE_SOURCE_DEPENDENCY')
         setting = c.execute("SELECT value FROM settings WHERE key=?", ('source_quality_hold:' + str(sid),)).fetchone()
         if setting and json.loads(setting[0]).get('active'):
-            raise SourceHold('currency_unit_holds', 'SOURCE_UNIT_HOLD')
+            raise SourceHold('currency_unit_holds', 'SOURCE_UNIT_HOLD', fallback_allowed=False)
         schedule = c.execute("SELECT request FROM operation_schedules WHERE schedule_id='yahoo-daily'").fetchone()
         if schedule and str(sid) in json.loads(schedule[0]).get('held', {}):
-            raise SourceHold('source_quality_coverage_holds', 'SOURCE_OPERATOR_HOLD')
+            raise SourceHold('source_quality_coverage_holds', 'SOURCE_OPERATOR_HOLD', fallback_allowed=False)
         actions = [dict(r, payload=json.loads(r['payload'])) for r in bounded(c.execute('SELECT * FROM corporate_actions WHERE security_id=?', (sid,)))]
         source_pin = dict(security_id=sid, dependency=dependency, receipt_id=head['receipt_id'], actions=lib.fingerprint(actions))
         if any(a['status'] == 'HELD' and a['kind'] != 'DIVIDEND' for a in actions):
@@ -359,7 +390,7 @@ class ScheduledPriceFactory:
             raise SourceHold('anchor_materiality_holds', 'RC_ANCHOR_MISSING')
         anchor = rc_rows[0]
         if any((r['market'] or '').strip().lower() != 'usa' for r in rc_rows):
-            raise SourceHold('currency_unit_holds', 'RC_MARKET_IDENTITY_CONFLICT')
+            raise SourceHold('currency_unit_holds', 'RC_MARKET_IDENTITY_CONFLICT', fallback_allowed=False)
         extent = c.execute('SELECT MIN(session),MAX(session) FROM source_observations WHERE security_id=?', (sid,)).fetchone()
         events, rc_only = self._splits(actions, rc_splits, extent)
         if any(day >= anchor['pvm'] for day in rc_only):
@@ -444,10 +475,10 @@ class ScheduledPriceFactory:
         exclusions = json.loads(row[0]).get('held', {}) if row else {}
         for sid in ids:
             if str(sid) in exclusions:
-                raise SourceHold('source_quality_coverage_holds', 'SOURCE_OPERATOR_HOLD')
+                raise SourceHold('source_quality_coverage_holds', 'SOURCE_OPERATOR_HOLD', fallback_allowed=False)
             row = c.execute('SELECT value FROM settings WHERE key=?', ('source_quality_hold:' + str(sid),)).fetchone()
             if row and json.loads(row[0]).get('active'):
-                raise SourceHold('currency_unit_holds', 'SOURCE_UNIT_HOLD')
+                raise SourceHold('currency_unit_holds', 'SOURCE_UNIT_HOLD', fallback_allowed=False)
             if c.execute("SELECT 1 FROM corporate_actions WHERE security_id=? AND status='HELD' AND kind!='DIVIDEND' LIMIT 1", (sid,)).fetchone():
                 raise SourceHold('action_split_holds', 'SOURCE_ACTION_HELD')
 
@@ -466,7 +497,8 @@ class ScheduledPriceFactory:
             if route.status == 'ACCEPTED' and route.ticker == ticker and ref.get('value'):
                 values.add(ref['value'])
         if values != {'USD'}:
-            raise SourceHold('currency_unit_holds', 'QUOTE_CURRENCY_CONFLICT_OR_UNPROVEN')
+            raise SourceHold('currency_unit_holds', 'QUOTE_CURRENCY_CONFLICT_OR_UNPROVEN',
+                             fallback_allowed=not any(value != 'USD' for value in values))
 
     @staticmethod
     def _splits(actions, rc_splits, extent):
@@ -580,6 +612,9 @@ def scheduled_adapters(app, *, market, fetch_until_exclusive):
         if ticker in factory.selected:
             factory.selected[ticker].guard()
             return False  # never enter the destructive Yahoo callback for Source
-        return old_backfill(ticker)
+        try:
+            return old_backfill(ticker)
+        finally:
+            factory.split_refresh_rows[ticker] = getattr(app, 'split_refresh_rows', {}).get(ticker, 0)
 
     return {**adapters, 'stock_factory': factory, 'sync_splits': sync, 'maybe_backfill_splits': backfill}, factory

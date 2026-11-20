@@ -617,3 +617,84 @@ updates. Existing Yahoo acquisition was reused unchanged, and no permanent
 fallback is enabled. Further production publication requires its own scoped
 qualification. Commit maintained analysis only; no pilot price dump/cache/log/DB.
 Push: NO.
+
+
+## SC-RC-YAHOO-FALLBACK-02 — automatic HELD fallback, 20 November 2026
+
+This explicit user decision supersedes the previous pilot's recommendation to
+keep automatic HELD fallback disabled. Starting HEADs: RawCandle
+0fb70e883fcd7f456d0a8cf97f882fce70d1bc49, StockCore
+35ec19ed373911e82833dbea1b5ddad864c1f98e. StockCore source/configuration is unchanged.
+
+The installed normal handoff uses --stockcore-prices and scheduled_adapters.
+ScheduledPriceFactory still attempts Source first on every USA update. Qualified
+Source retains its guarded append path. A proven missing/unsupported Source route
+retains the old direct Yahoo path. A SourceHold / STOCKCORE_WITHHELD now returns
+that same existing yahoo_factory(ticker), after closing the Source snapshot.
+No wrapper/downloader, currency conversion, ticker whitelist, provider preference
+or alternative writer was introduced. Unrecognized reader/schema/programming
+exceptions still propagate. Existing ambiguous/unqualified identity routes,
+operator quarantines, explicit Source unit quarantine, conflicting known quote
+currency and RC market identity conflict remain withheld. Unknown Source quote
+currency, historical price/volume compatibility, action/split parity and missing
+Source observations alone are not Yahoo acceptance prerequisites.
+
+Because the result is the real Yahoo object and no longer remains in selected
+Source callbacks, the native sync_splits and maybe_backfill_splits callbacks run
+unchanged for either Yahoo route. Returning to qualified Source on a later call
+restores the Source callbacks automatically. OMXH and the independent legacy
+missing-row recovery option are unchanged. Existing range selection, yfinance
+defaults, normalization, pacing and ordinary Yahoo publication are shared.
+The eight pilot split cases are not excluded for needing a full-history refresh;
+all 30 pilot cases can attempt Yahoo subject to current genuine identity/unit
+conflicts. BEAG/CAPS/HIO were already qualified by BRIDGE-01 and are not claimed
+as remaining HELD cases merely because their names are reused in synthetic tests.
+
+A concrete shared split-refresh defect was corrected: deletion previously
+committed before acquisition, and a failed refresh could be returned as False
+and then counted as an ordinary successful daily update. refetch_prices_from_yahoo
+now acquires/converts first, then replaces this ticker's prices from 2018 in one
+SQLite transaction. A response missing previously stored dates or incomplete
+OHLC cannot erase accepted history. A SQL error or interruption rolls back the
+delete and replacements. These checks apply to every full split refresh, including
+the existing backfill utility, and are not HELD-specific acceptance rules.
+Main's split callback propagates refresh/analysis failures as errors and leaves
+split records uncorrected until successful existing divergence recomputation.
+When replacement did not commit, the service also removes only this attempt's
+newly inserted daily dates, avoiding a mixed split basis after failure. When
+replacement committed but analysis fails, the complete replacement stays and
+split flags remain pending; the ticker is failed, not reported as completed.
+Price and analysis commits remain separate; no cross-database atomicity is claimed.
+
+Existing scheduler summaries include withheld_yahoo_attempted, updated,
+split_refreshed, no_new, failed and rows (prefixed price_bridge.withheld_yahoo_).
+PRICE_ROUTE entries preserve the original Source reason, terminal outcome,
+daily insert count, historical replacement count and actual error. A successful
+DataFrame alone is never terminal success. Original Source receipts stay unchanged.
+The underlying existing split reader still logs errors and returns an empty list;
+this legacy limitation and provider-vintage differences are not reconciled here.
+Full-history coverage checks preserve known stored dates; they do not prove that
+Yahoo contains every exchange session since 2018.
+
+Validation: 366 tests PASS, exit 0 (56.69 s), protected production SQLite inventory
+unchanged. The focused group covers bridge routing and Source revision guards,
+Yahoo fetch/conversion/SQLite writes, ticker/downstream/batch/service contracts,
+main adapters and scheduler CLI/runner. New real SQLite tests compare both Yahoo
+routes across 13 representative symbols, including all eight retained pilot split
+ratios with synthetic price frames; they exercise actual split sync, replacement,
+flags/idempotence, incomplete/empty/exception responses, publication failure,
+interruption rollback, unrelated ticker preservation and writer-lock exclusion.
+The hostile PRICE-11 qualification tests continue to exercise Source acceptance
+separately; production routing tests verify the new Yahoo decision. Full suite: NO.
+No provider requests or production price writes were hidden in tests.
+
+Part H separately authorizes ONE current-HELD-only production execution after this
+implementation commit. The ignored scoped invocation selects from current bridge
+results, uses execute_stock_update_batch and actual app adapters under the existing
+Source/scheduler locks, and performs no full scheduler or OMXH run. It records
+per-ticker results under StockCore Temp/reports/rc_yahoo_fallback_02. A durable
+SQLite price backup is retained in StockCore runtime/backups for this operation;
+no backup/receipt/provider data belongs in Git. Runtime outcomes must be read from
+the actual receipt, not inferred from the synthetic tests or the older 218 list.
+Schedules, systemd units, identities and StockCore accepted data remain unchanged.
+Push: NO.

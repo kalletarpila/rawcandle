@@ -14,6 +14,20 @@ from services import stock_update_service as updater
 from services.price_revision_policy import RevisionDiagnostics, difference
 
 
+class SourceQualificationFactory(bridge.ScheduledPriceFactory):
+    """Exercise Source qualification alone; production Yahoo routing is tested separately."""
+    def __call__(self, ticker):
+        with bridge.readonly(self.source_path) as c:
+            try:
+                result = self._snapshot(c, bridge.source_contract(str(self.source_root)), ticker)
+            except bridge.SourceHold as exc:
+                self._flush_diagnostics(held=exc.reason)
+                return bridge.StockCoreTicker(self, ticker, hold=exc.reason)
+        result.revision_diagnostics = list(self.pending_diagnostics)
+        self._flush_diagnostics(sessions=[row['session'] for row in result.rows])
+        return result
+
+
 @pytest.fixture
 def native(tmp_path, monkeypatch):
     monkeypatch.setattr('socket.socket.connect', lambda *a, **k: (_ for _ in ()).throw(AssertionError('NO_NETWORK')))
@@ -75,7 +89,7 @@ def native(tmp_path, monkeypatch):
                 c.execute('INSERT OR REPLACE INTO settings VALUES(?,?)',('calendar_binding:102',json.dumps(dict(calendar_hash=cal.fingerprint,start=cal.start,end=cal.end))))
             return result
         def factory(now='2026-11-05T04:00:00+00:00'):
-            return bridge.ScheduledPriceFactory(rc_path=rc, source_path=config.db, market='usa', until=now[:10],
+            return SourceQualificationFactory(rc_path=rc, source_path=config.db, market='usa', until=now[:10],
                        now=datetime.fromisoformat(now), yahoo_factory=lambda t: (_ for _ in ()).throw(AssertionError('NO_FALLBACK')),
                        diagnostic_dir=tmp_path/'diagnostics')
         yield dict(config=config,store=store,cal=cal,publish=publish,rc=rc,factory=factory,edits=edits)

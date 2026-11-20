@@ -126,6 +126,7 @@ class StockTickerOhlcvUpdateResult:
     fallback_recovered_rows: int = 0
     fallback_failed_rows: int = 0
     rows_inserted_from_fallback: int = 0
+    inserted_dates: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -742,6 +743,7 @@ def execute_ticker_ohlcv_update_plan(
         fallback_recovered_rows=fallback_recovered_rows,
         fallback_failed_rows=fallback_failed_rows,
         rows_inserted_from_fallback=len(fallback_inserted_dates),
+        inserted_dates=insert_result.inserted_dates,
     )
 
 
@@ -849,16 +851,25 @@ def execute_ticker_update_flow(
             downstream_result=None,
         )
 
-    downstream_result = execute_ticker_downstream_updates(
-        ticker=plan.candidate.ticker,
-        stock=stock,
-        ohlcv_rows_inserted=ohlcv_result.ohlcv_rows_inserted,
-        date_ranges=plan.date_ranges,
-        sync_splits=sync_splits,
-        maybe_backfill_splits=maybe_backfill_splits,
-        calculate_divergences=calculate_divergences,
-        run_candlestick_analysis=run_candlestick_analysis,
-    )
+    try:
+        downstream_result = execute_ticker_downstream_updates(
+            ticker=plan.candidate.ticker,
+            stock=stock,
+            ohlcv_rows_inserted=ohlcv_result.ohlcv_rows_inserted,
+            date_ranges=plan.date_ranges,
+            sync_splits=sync_splits,
+            maybe_backfill_splits=maybe_backfill_splits,
+            calculate_divergences=calculate_divergences,
+            run_candlestick_analysis=run_candlestick_analysis,
+        )
+    except Exception as exc:
+        if getattr(exc, 'price_history_replaced', None) is False:
+            # The failed split refresh preserved old history. Also remove only
+            # this attempt's new daily rows, which may use the new split basis.
+            with sqlite3.connect(osakedata_db_path) as conn:
+                conn.executemany("DELETE FROM osakedata WHERE osake=? AND pvm=?",
+                                 [(plan.candidate.ticker, day) for day in ohlcv_result.inserted_dates])
+        raise
     return StockTickerUpdateFlowResult(
         ticker=plan.candidate.ticker,
         skipped=False,
@@ -904,6 +915,9 @@ def execute_stock_update_batch(
                 fallback_enabled=fallback_enabled,
                 recover_missing_ohlcv_rows=recover_missing_ohlcv_rows,
             )
+            observer = getattr(stock_factory, 'record_outcome', None)
+            if observer is not None:
+                observer(plan.candidate.ticker, ticker_result)
             result.ticker_results.append(ticker_result)
 
             if ticker_result.skipped:
@@ -934,6 +948,9 @@ def execute_stock_update_batch(
             if ticker_result.downstream_result is not None:
                 result.warnings.extend(ticker_result.downstream_result.warnings)
         except Exception as exc:
+            observer = getattr(stock_factory, 'record_outcome', None)
+            if observer is not None:
+                observer(plan.candidate.ticker, error=exc)
             result.tickers_failed += 1
             result.errors.append(
                 f"Ticker update failed ({plan.candidate.ticker}): {exc}"

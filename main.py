@@ -17,7 +17,6 @@ from analysis.divergence_recompute import (
 from pages.index_page.index_page import IndexPage
 from analysis.splits_price_backfill import (
     has_uncorrected_splits,
-    delete_prices_from_2018,
     refetch_prices_from_yahoo,
     mark_splits_corrected,
 )
@@ -211,6 +210,7 @@ class RawCandleApp:
         """Jos splits_data:ssa on korjaamattomia splittejä, refetcha hinnat 2018- alkaen."""
         if not ticker:
             return False
+        history_replaced = False
         try:
             with sqlite3.connect(self.osakedata_db_path) as conn:
                 if not has_uncorrected_splits(conn, ticker):
@@ -219,17 +219,20 @@ class RawCandleApp:
                     f"[SPLIT] Havaittu korjaamaton split tickerille {ticker}, korjataan hinnat ja divergence."
                 )
                 start_ts = time.time()
-                delete_prices_from_2018(conn, ticker, start_date="2018-01-01")
                 added = refetch_prices_from_yahoo(
-                    conn, ticker, start_date="2018-01-01"
+                    conn, ticker, start_date="2018-01-01", replace_history=True
                 )
                 if added > 0:
+                    history_replaced = True
+                    if not hasattr(self, "split_refresh_rows"):
+                        self.split_refresh_rows = {}
+                    self.split_refresh_rows[ticker] = added
                     # Puhdista analysis ja laske divergence uudelleen
                     from analysis.splits_analysis_helpers import (
                         delete_analysis_rows_for_ticker,
                     )
 
-                    analysis_path = os.path.join(self.data_dir, "analysis.db")
+                    analysis_path = getattr(self, "analysis_db_path", os.path.join(self.data_dir, "analysis.db"))
                     with sqlite3.connect(analysis_path) as conn_analysis:
                         findings, div_rows, res_rows = delete_analysis_rows_for_ticker(
                             conn_analysis, ticker
@@ -251,28 +254,16 @@ class RawCandleApp:
                         )
                         return True
                     else:
-                        print(f"⚠️ Divergenssin päivitys epäonnistui ({ticker}): {err}")
+                        raise RuntimeError(f"SPLIT_DIVERGENCE_RECOMPUTE_FAILED: {err}")
                 else:
-                    print(
-                        f"⚠️ Splittikorjaus epäonnistui tickerille {ticker} (ei lisätty rivejä)."
-                    )
+                    raise RuntimeError("SPLIT_HISTORY_NO_DATA")
                 elapsed = time.time() - start_ts
                 if elapsed < 0.35:
                     time.sleep(0.35 - elapsed)
         except Exception as exc:
-            print(f"⚠️ Splittikorjaus epäonnistui ({ticker}): {exc}")
-        try:
-            sb = ft.SnackBar(
-                ft.Text("Analyysitulokset kirjoitettu."),
-                bgcolor=ft.Colors.BLUE_600,
-                duration=3000,
-            )
-            if sb not in self.page.overlay:
-                self.page.overlay.append(sb)
-            sb.open = True
-            self.page.update()
-        except Exception:
-            pass
+            error = RuntimeError(f"SPLIT_HISTORY_REFRESH_FAILED ({ticker}): {exc}")
+            error.price_history_replaced = history_replaced
+            raise error from exc
         return False
 
     def _update_single_ticker_dow_structures(self, ticker: str):
