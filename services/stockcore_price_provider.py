@@ -218,7 +218,7 @@ class StockCoreTicker:
 
 class ScheduledPriceFactory:
     def __init__(self, *, rc_path, market, until, yahoo_factory, source_path=None, source_root=SOURCE_ROOT, now=None,
-                 diagnostic_dir=None):
+                 diagnostic_dir=None, handoff_scope=None):
         self.rc_path, self.market, self.until = Path(rc_path), market, until
         self.yahoo_factory = yahoo_factory
         self.source_root = Path(source_root)
@@ -229,6 +229,7 @@ class ScheduledPriceFactory:
         self.pending_diagnostics = []
         self.held_reasons, self.routes, self.outcomes = {}, {}, []
         self.split_refresh_rows = {}
+        self.handoff_scope = handoff_scope
 
     def _flush_diagnostics(self, *, held=None, sessions=()):
         for item in self.pending_diagnostics:
@@ -384,6 +385,9 @@ class ScheduledPriceFactory:
         source_pin = dict(security_id=sid, dependency=dependency, receipt_id=head['receipt_id'], actions=lib.fingerprint(actions))
         if any(a['status'] == 'HELD' and a['kind'] != 'DIVIDEND' for a in actions):
             raise SourceHold('action_split_holds', 'SOURCE_ACTION_HELD')
+        if self.handoff_scope is not None and sid not in self.handoff_scope['eligible_security_ids']:
+            reason = self.handoff_scope['excluded'].get(sid, 'OUTSIDE_HANDOFF_ACCEPTED_SUBSET')
+            raise SourceHold('source_quality_coverage_holds', 'SOURCE_HANDOFF_EXCLUDED:' + str(reason))
         self._currency(c, lib, security, actions, ticker)
         rc_rows, rc_splits = rc_state(self.rc_path, ticker)
         if not rc_rows:
@@ -598,8 +602,16 @@ class ScheduledPriceFactory:
 def scheduled_adapters(app, *, market, fetch_until_exclusive):
     """Only the opt-in scheduler CLI supplies this callback. Other builders stay Yahoo."""
     adapters = app._build_stock_update_service_adapters()
+    # Consume the current owner's accepted subset; native Yahoo remains the
+    # existing route for missing/held observations, including indices.
+    handoff_scope = None
+    if market == 'usa':
+        lib = source_contract(str(SOURCE_ROOT))
+        from stockcore.rawcandle_handoff import transfer_scope
+        handoff_scope = transfer_scope(lib.Config(SOURCE_ROOT, mode='projection'))
     factory = ScheduledPriceFactory(rc_path=app.osakedata_db_path, market=market,
-                                    until=fetch_until_exclusive, yahoo_factory=adapters['stock_factory'])
+                                    until=fetch_until_exclusive, yahoo_factory=adapters['stock_factory'],
+                                    handoff_scope=handoff_scope)
     old_sync, old_backfill = adapters['sync_splits'], adapters['maybe_backfill_splits']
 
     def sync(ticker, stock):

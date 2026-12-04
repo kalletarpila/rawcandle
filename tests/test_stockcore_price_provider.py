@@ -273,6 +273,7 @@ def test_source_callback_guards_never_call_destructive_backfill(data, monkeypatc
     app._build_stock_update_service_adapters = lambda: dict(stock_factory=data.factory.yahoo_factory, sync_splits=forbidden, maybe_backfill_splits=forbidden)
     with monkeypatch.context() as m:
         m.setattr(bridge,'ScheduledPriceFactory',lambda **kw:data.factory)
+        m.setattr('stockcore.rawcandle_handoff.transfer_scope',lambda *a, **k:dict(eligible_security_ids=[1],excluded={}))
         adapters, factory = bridge.scheduled_adapters(app, market='usa', fetch_until_exclusive='2024-01-06')
     s = factory('TEST');assert not history(s).empty
     assert adapters['sync_splits']('TEST',s) == 0
@@ -362,3 +363,38 @@ def test_unrecognized_exception_does_not_fall_back(data,monkeypatch):
     monkeypatch.setattr(data.factory,'_snapshot',fail)
     with pytest.raises(ValueError,match='PROGRAMMER_ERROR'):data.factory('TEST')
     assert not data.yahoo_calls
+
+
+def test_handoff_excluded_security_uses_existing_native_acquisition(data):
+    data.factory.handoff_scope = dict(eligible_security_ids=[], excluded={1: 'FETCH_UNAVAILABLE'})
+    assert data.factory('TEST') == ('YAHOO', 'TEST')
+    assert data.yahoo_calls == ['TEST']
+    assert data.factory.counts['usa_stockcore'] == 0
+    assert data.factory.held_reasons['TEST'] == 'SOURCE_HANDOFF_EXCLUDED:FETCH_UNAVAILABLE'
+
+
+def test_handoff_exclusion_preserves_explicit_operator_hold(data):
+    sql(data.source, "INSERT INTO operation_schedules VALUES('yahoo-daily',?)",
+        (json.dumps(dict(held={'1': dict(reason='OPERATOR_HOLD')})),))
+    data.factory.handoff_scope = dict(eligible_security_ids=[], excluded={1: 'FETCH_UNAVAILABLE'})
+    result = data.factory('TEST')
+    assert isinstance(result, bridge.StockCoreTicker)
+    assert result.hold == 'SOURCE_OPERATOR_HOLD'
+    assert data.yahoo_calls == []
+
+
+def test_missing_index_observation_uses_existing_native_acquisition(data):
+    row = sql(data.source, 'SELECT payload FROM securities WHERE security_id=1')[0]
+    payload = json.loads(row['payload'])
+    payload['security_type'] = dict(value='INDEX', source='AUTHORED', status='QUALIFIED')
+    sql(data.source, 'UPDATE securities SET payload=? WHERE security_id=1', (json.dumps(payload),))
+    sql(data.source, "UPDATE routes SET ticker='^MISSING'")
+    # An excluded index still follows the receiver's genuine identity/head
+    # guards; an accepted matching head lets the local missing result delegate.
+    lib = data.lib
+    with bridge.readonly(data.source) as c:
+        identity = lib.identity_token(c, 1)
+    sql(data.source, "UPDATE source_heads SET dependency=json_set(dependency,'$.identity_version',?) WHERE security_id=1", (identity,))
+    data.factory.handoff_scope = dict(eligible_security_ids=[], excluded={1: 'NO_INDEX_OBSERVATION'})
+    assert data.factory('^MISSING') == ('YAHOO', '^MISSING')
+    assert data.yahoo_calls == ['^MISSING']
